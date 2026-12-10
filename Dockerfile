@@ -3,7 +3,7 @@
 #   docker run --rm -p 8000:8000 accident-pattern-discovery   ->  http://localhost:8000
 
 # ---- 1. build the React frontend -------------------------------------------
-FROM node:22-slim AS frontend
+FROM node:25-slim AS frontend
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
