@@ -1,4 +1,4 @@
-# Dataset source and preprocessing notes (Member 2)
+# Dataset source and preprocessing notes
 
 ## Source
 - **Name:** Indian Road Accident Dataset 2022-2025

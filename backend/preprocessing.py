@@ -1,5 +1,5 @@
 """
-preprocessing.py  --  Member 2: Dataset & Preprocessing
+preprocessing.py  --  dataset loading and preprocessing
 =======================================================
 
 Turns the Indian road accident CSV into *transactions* for the Apriori engine.

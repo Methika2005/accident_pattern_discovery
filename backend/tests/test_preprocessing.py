@@ -1,5 +1,5 @@
 """
-Tests for backend/preprocessing.py  (Member 2)
+Tests for backend/preprocessing.py
 
 Run from the backend/ folder with either:
     python -m unittest discover -s tests -v

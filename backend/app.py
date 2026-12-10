@@ -1,5 +1,5 @@
 """
-app.py  --  Member 3: Flask backend & integration
+app.py  --  Flask backend and API
 =================================================
 
 Loads the dataset once at startup, then serves:
