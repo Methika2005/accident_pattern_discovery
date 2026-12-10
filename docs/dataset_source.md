@@ -3,6 +3,7 @@
 ## Source
 - **Name:** Indian Road Accident Dataset 2022-2025
 - **Kaggle:** https://www.kaggle.com/datasets/sehaj1104/indian-road-accident-dataset-20222025
+- **License:** [CC0 1.0 (public domain)](https://creativecommons.org/publicdomain/zero/1.0/), as stated on the Kaggle page. No attribution is required; the source is credited here anyway, and the CSV may be redistributed with this repository.
 - **File used:** `backend/data/indian_roads_dataset.csv`
 - **Size:** 20,000 rows x 24 columns, dates 2022-01-01 to 2025-04-15, 8 cities in 7 states.
 
@@ -52,7 +53,7 @@ reporting it honestly is a valid result.
 - Everything is read as text, so the literal string `None` in `festival` is not turned into NaN.
 - Values are trimmed, lower-cased, and inner spaces become `_` (`drunk driving` -> `drunk_driving`).
 - `""`, `nan`, `null`, `n/a`, `unknown`, `?`, `-` count as missing: that cell gives no item, but the record is kept.
-- Records with no usable `accident_severity` are dropped, since every rule is about severity.
+- Records with no usable `accident_severity` are dropped, since severity is the outcome the dashboard focuses on (and the default rule filter, `target=accident_severity`, predicts).
 - Exact duplicates (ignoring `accident_id`) are dropped. Empty transactions are never emitted.
 - Result on this file: 0 rows dropped, 20,000 transactions.
 
