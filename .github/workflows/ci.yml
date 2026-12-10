@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# Cancel a run that a newer push to the same branch has made obsolete.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+
+  frontend:
+    name: Frontend lint and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  docker:
+    name: Docker image builds and serves the app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build image
+        run: docker build -t accident-pattern-discovery .
+      - name: Start container and check it
+        run: |
+          docker run -d --name app -p 8000:8000 accident-pattern-discovery
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:8000/api/health && break
+            sleep 2
+          done
+          curl -fsS http://localhost:8000/api/health | grep -E '"dataset_loaded": ?true'
+          curl -fsS http://localhost:8000/ | grep -i '<div id="root">'
+          curl -fsS -X POST -H 'Content-Type: application/json' \
+            -d '{"min_support":0.1,"min_confidence":0.5,"include_itemsets":false}' \
+            http://localhost:8000/api/mine | grep '"rule_count"'
+      - name: Container logs
+        if: failure()
+        run: docker logs app
