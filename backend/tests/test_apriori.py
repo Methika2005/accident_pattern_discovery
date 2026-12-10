@@ -208,6 +208,62 @@ class TestAgainstBruteForce(unittest.TestCase):
             self.assertEqual(got_rules, want_rules, (tx, s, c))
 
 
+class TestTargetAndMinLift(unittest.TestCase):
+    def setUp(self):
+        rng = random.Random(7)
+        self.tx = []
+        for _ in range(300):
+            weather = rng.choice(["rain", "fog", "clear"])
+            road = rng.choice(["urban", "rural"])
+            # severity depends a little on weather so some rules have lift != 1
+            sev = rng.choices(["fatal", "minor"], [0.6 if weather == "rain" else 0.2, 0.4 if weather == "rain" else 0.8])[0]
+            self.tx.append({f"weather={weather}", f"road={road}", f"sev={sev}"})
+
+    def test_target_equals_filtering_the_full_rule_list(self):
+        full = run_apriori(self.tx, 0.05, 0.1)["association_rules"]
+        want = [r for r in full
+                if len(r["consequent"]) == 1 and r["consequent"][0].startswith("sev=")]
+        got = run_apriori(self.tx, 0.05, 0.1, target="sev")["association_rules"]
+        self.assertTrue(got)
+        self.assertEqual(got, want)
+
+    def test_target_rules_always_end_in_the_target_attribute(self):
+        rules = run_apriori(self.tx, 0.05, 0.1, target="sev")["association_rules"]
+        for r in rules:
+            self.assertEqual(len(r["consequent"]), 1)
+            self.assertTrue(r["consequent"][0].startswith("sev="))
+            self.assertFalse(any(i.startswith("sev=") for i in r["antecedent"]))
+
+    def test_min_lift_filters_and_keeps_threshold_inclusive(self):
+        all_rules = run_apriori(self.tx, 0.05, 0.1)["association_rules"]
+        lifts = sorted({r["lift"] for r in all_rules})
+        cut = lifts[len(lifts) // 2]
+        kept = run_apriori(self.tx, 0.05, 0.1, min_lift=cut)["association_rules"]
+        self.assertEqual(kept, [r for r in all_rules if r["lift"] >= cut])
+        self.assertIn(cut, {r["lift"] for r in kept})
+
+    def test_include_itemsets_false_keeps_count_but_drops_list(self):
+        r = run_apriori(self.tx, 0.05, 0.1, include_itemsets=False)
+        self.assertEqual(r["frequent_itemsets"], [])
+        full = run_apriori(self.tx, 0.05, 0.1)
+        self.assertEqual(r["metrics"]["frequent_itemset_count"],
+                         full["metrics"]["frequent_itemset_count"])
+        self.assertGreater(r["metrics"]["frequent_itemset_count"], 0)
+        self.assertEqual(r["association_rules"], full["association_rules"])
+
+    def test_bad_target_and_min_lift(self):
+        for bad in ("", " ", "sev=fatal", 3):
+            with self.assertRaises(AprioriError):
+                run_apriori(self.tx, 0.05, 0.1, target=bad)
+        for bad in (-1, float("nan"), float("inf"), True, "1"):
+            with self.assertRaises(AprioriError):
+                run_apriori(self.tx, 0.05, 0.1, min_lift=bad)
+
+    def test_unknown_target_gives_no_rules_not_an_error(self):
+        r = run_apriori(self.tx, 0.05, 0.1, target="nothing")
+        self.assertEqual(r["association_rules"], [])
+
+
 @unittest.skipUnless(os.path.isfile(REAL_CSV), "dataset missing")
 class TestAprioriOnRealData(unittest.TestCase):
     @classmethod

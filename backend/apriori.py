@@ -8,15 +8,18 @@ Public interface
         -> dict[frozenset[str], float]
         Frequent itemsets mapped to their support (a fraction in (0, 1]).
 
-    generate_rules(frequent_itemsets, min_confidence, n_transactions=None)
+    generate_rules(frequent_itemsets, min_confidence, n_transactions=None,
+                   target=None, min_lift=None)
         -> list[dict]
         Association rules with support, confidence and lift, built from the
-        output of apriori().
+        output of apriori().  With target="accident_severity" only rules whose
+        consequent is a single "accident_severity=..." item are produced
+        (rules that *predict* the target); min_lift drops weaker rules.
 
-    run_apriori(transactions, min_support, min_confidence, max_k=4) -> dict
-        Used by Member 3 / Flask.  Runs both steps and returns a
-        JSON-serialisable dict with frequent_itemsets, association_rules and
-        metrics.
+    run_apriori(transactions, min_support, min_confidence, max_k=4,
+                target=None, min_lift=None, include_itemsets=True) -> dict
+        Used by Flask.  Runs both steps and returns a JSON-serialisable dict
+        with frequent_itemsets, association_rules and metrics.
 
     AprioriError  --  ValueError raised on invalid thresholds / empty input
 
@@ -226,49 +229,89 @@ def apriori(
 # ---------------------------------------------------------------------------
 # Public step 2: association rules
 # ---------------------------------------------------------------------------
+def _validate_target(target):
+    """None (all rules) or a non-empty attribute name such as 'accident_severity'."""
+    if target is None:
+        return None
+    if not isinstance(target, str) or not target.strip() or "=" in target:
+        raise AprioriError("target must be an attribute name such as 'accident_severity'.")
+    return target.strip()
+
+
+def _validate_min_lift(min_lift):
+    if min_lift is None:
+        return None
+    if isinstance(min_lift, bool) or not isinstance(min_lift, (int, float)):
+        raise AprioriError("min_lift must be a number >= 0.")
+    min_lift = float(min_lift)
+    if not math.isfinite(min_lift) or min_lift < 0:
+        raise AprioriError("min_lift must be a finite number >= 0.")
+    return min_lift
+
+
 def generate_rules(
     frequent_itemsets: Mapping[frozenset, float],
     min_confidence: float,
     n_transactions: int | None = None,
+    target: str | None = None,
+    min_lift: float | None = None,
 ) -> list[dict]:
     """
     Build rules A => C from frequent itemsets.
 
     frequent_itemsets : output of apriori()
     n_transactions    : if given, each rule also reports an absolute `count`
+    target            : attribute name.  If given, only rules whose consequent
+                        is one item of that attribute ("target=value") are
+                        built, i.e. rules that predict the target.
+    min_lift          : if given, rules with a lower (rounded) lift are dropped.
 
     Every subset of a frequent itemset is frequent too (Apriori property), so
     for output of apriori() the supports of A and C are always present.
     """
     min_confidence = _validate_fraction("min_confidence", min_confidence)
+    target = _validate_target(target)
+    min_lift = _validate_min_lift(min_lift)
+    target_prefix = f"{target}=" if target else None
     rules: list[dict] = []
     for itemset, union_support in frequent_itemsets.items():
         if len(itemset) < 2:
             continue
-        items = sorted(itemset)
-        for r in range(1, len(items)):
-            for ant in combinations(items, r):
-                antecedent = frozenset(ant)
-                consequent = itemset - antecedent
-                ant_support = frequent_itemsets.get(antecedent)
-                cons_support = frequent_itemsets.get(consequent)
-                if not ant_support or not cons_support:
-                    continue  # only for hand-built input missing a subset
-                confidence = union_support / ant_support
-                if confidence + _EPS < min_confidence:
-                    continue
-                rule = {
-                    "antecedent": sorted(antecedent),
-                    "consequent": sorted(consequent),
-                    "support": round(union_support, 4),
-                    "confidence": round(confidence, 4),
-                    "lift": round(confidence / cons_support, 4),
-                    "antecedent_support": round(ant_support, 4),
-                    "consequent_support": round(cons_support, 4),
-                }
-                if n_transactions:
-                    rule["count"] = int(round(union_support * n_transactions))
-                rules.append(rule)
+        if target_prefix:
+            # An attribute holds one value per record, so at most one target
+            # item can be in an itemset; that item is the whole consequent.
+            consequents = [frozenset([i]) for i in itemset if i.startswith(target_prefix)]
+            splits = [(itemset - c, c) for c in consequents]
+        else:
+            items = sorted(itemset)
+            splits = []
+            for r in range(1, len(items)):
+                for ant in combinations(items, r):
+                    antecedent = frozenset(ant)
+                    splits.append((antecedent, itemset - antecedent))
+        for antecedent, consequent in splits:
+            ant_support = frequent_itemsets.get(antecedent)
+            cons_support = frequent_itemsets.get(consequent)
+            if not ant_support or not cons_support:
+                continue  # only for hand-built input missing a subset
+            confidence = union_support / ant_support
+            if confidence + _EPS < min_confidence:
+                continue
+            lift = round(confidence / cons_support, 4)
+            if min_lift is not None and lift < min_lift:
+                continue
+            rule = {
+                "antecedent": sorted(antecedent),
+                "consequent": sorted(consequent),
+                "support": round(union_support, 4),
+                "confidence": round(confidence, 4),
+                "lift": lift,
+                "antecedent_support": round(ant_support, 4),
+                "consequent_support": round(cons_support, 4),
+            }
+            if n_transactions:
+                rule["count"] = int(round(union_support * n_transactions))
+            rules.append(rule)
 
     rules.sort(key=lambda r: (-r["lift"], -r["confidence"], -r["support"],
                               r["antecedent"], r["consequent"]))
@@ -283,16 +326,23 @@ def run_apriori(
     min_support: float,
     min_confidence: float,
     max_k: int | None = DEFAULT_MAX_K,
+    target: str | None = None,
+    min_lift: float | None = None,
+    include_itemsets: bool = True,
 ) -> dict:
     """
     Mine frequent itemsets and association rules.
 
     Itemsets and rule sides are sorted lists of item strings so the result can
-    be passed straight to flask.jsonify.
+    be passed straight to flask.jsonify.  target / min_lift: see
+    generate_rules().  With include_itemsets=False the (large) list of frequent
+    itemsets is left out; metrics.frequent_itemset_count is still reported.
     """
     min_support = _validate_fraction("min_support", min_support)
     min_confidence = _validate_fraction("min_confidence", min_confidence)
     max_k = _validate_max_k(max_k)
+    target = _validate_target(target)
+    min_lift = _validate_min_lift(min_lift)
 
     started = perf_counter()
     support_counts, n, id_to_item = _mine_counts(transactions, min_support, max_k)
@@ -308,12 +358,14 @@ def run_apriori(
             support_counts.items(),
             key=lambda kv: (len(kv[0]), -kv[1], _decode(kv[0], id_to_item)),
         )
-    ]
+    ] if include_itemsets else []
 
     association_rules = generate_rules(
         _to_supports(support_counts, n, id_to_item),
         min_confidence,
         n_transactions=n,
+        target=target,
+        min_lift=min_lift,
     )
 
     max_size = max((len(s) for s in support_counts), default=0)
@@ -323,9 +375,11 @@ def run_apriori(
         "metrics": {
             "min_support": min_support,
             "min_confidence": min_confidence,
+            "target": target,
+            "min_lift": min_lift,
             "transaction_count": n,
             "distinct_item_count": len(id_to_item),
-            "frequent_itemset_count": len(frequent_itemsets),
+            "frequent_itemset_count": len(support_counts),
             "rule_count": len(association_rules),
             "max_itemset_size": max_size,
             "max_k": max_k,

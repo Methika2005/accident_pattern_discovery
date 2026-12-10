@@ -140,6 +140,54 @@ def _parse_max_k(value: Any) -> int | None:
     return value
 
 
+def _parse_target(value: Any, known_attributes: list[str]) -> str | None:
+    """Optional attribute the rules must predict (e.g. 'accident_severity')."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ApiError("target must be an attribute name.")
+    name = value.strip()
+    if "=" in name:
+        raise ApiError("target expects an attribute name (e.g. 'accident_severity').")
+    if name not in known_attributes:
+        raise ApiError(
+            f"Unknown target attribute: {name}. Valid attributes: "
+            + ", ".join(known_attributes) + "."
+        )
+    return name
+
+
+def _parse_min_lift(value: Any) -> float | None:
+    """Optional minimum lift, a plain number >= 0 (not a percentage)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ApiError("min_lift must be a number.")
+    if isinstance(value, str):
+        try:
+            value = float(value.strip())
+        except ValueError as exc:
+            raise ApiError("min_lift must be a number.") from exc
+    if not isinstance(value, (int, float)):
+        raise ApiError("min_lift must be a number.")
+    value = float(value)
+    if not math.isfinite(value) or value < 0:
+        raise ApiError("min_lift must be a finite number >= 0.")
+    return value
+
+
+def _parse_bool(value: Any, name: str, default: bool) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "1", "yes"):
+        return True
+    if isinstance(value, str) and value.strip().lower() in ("false", "0", "no"):
+        return False
+    raise ApiError(f"{name} must be true or false.")
+
+
 def _filter_transactions(
     transactions: list[set], exclude: list[str], known_attributes: list[str]
 ) -> list[set]:
@@ -169,6 +217,9 @@ def _filter_transactions(
     return filtered
 
 
+_EXTRA_KEYS = ("target", "min_lift", "include_itemsets")
+
+
 def _mining_args():
     if request.method == "GET":
         payload = request.args
@@ -176,6 +227,7 @@ def _mining_args():
         min_confidence = payload.get("min_confidence", payload.get("confidence"))
         exclude = payload.get("exclude")
         max_k = payload.get("max_k", _MISSING)
+        raw_extra = {k: payload.get(k) for k in _EXTRA_KEYS}
     else:
         payload = request.get_json(silent=True)
         if payload is None:
@@ -188,6 +240,7 @@ def _mining_args():
         min_confidence = payload.get("min_confidence", payload.get("confidence"))
         exclude = payload.get("exclude")
         max_k = payload.get("max_k", _MISSING)
+        raw_extra = {k: payload.get(k) for k in _EXTRA_KEYS}
 
     return {
         "min_support": _parse_threshold(
@@ -196,6 +249,11 @@ def _mining_args():
         "min_confidence": _parse_threshold(min_confidence, "min_confidence"),
         "exclude": _parse_exclude(exclude),
         "max_k": _parse_max_k(max_k),
+        "min_lift": _parse_min_lift(raw_extra["min_lift"]),
+        "include_itemsets": _parse_bool(
+            raw_extra["include_itemsets"], "include_itemsets", True
+        ),
+        "raw_target": raw_extra["target"],
     }
 
 
@@ -285,6 +343,9 @@ def create_app(dataset_path: str | None = None) -> Flask:
     def mine():
         transactions, stats = require_dataset()
         args = _mining_args()
+        target = _parse_target(args["raw_target"], stats["attributes_used"])
+        if target and target in args["exclude"]:
+            raise ApiError("target cannot also be listed in exclude.")
         working = _filter_transactions(
             transactions, args["exclude"], stats["attributes_used"]
         )
@@ -293,6 +354,9 @@ def create_app(dataset_path: str | None = None) -> Flask:
             min_support=args["min_support"],
             min_confidence=args["min_confidence"],
             max_k=args["max_k"],
+            target=target,
+            min_lift=args["min_lift"],
+            include_itemsets=args["include_itemsets"],
         )
         total_rules = len(result["association_rules"])
         result["association_rules"] = result["association_rules"][:MAX_RULES_RETURNED]

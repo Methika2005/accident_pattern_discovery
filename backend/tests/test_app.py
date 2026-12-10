@@ -260,6 +260,47 @@ class ApiTestCase(unittest.TestCase):
         )
         self.assertEqual(res.status_code, 400)
 
+    def _mine(self, **body):
+        body.setdefault("min_support", 0.3)
+        body.setdefault("min_confidence", 0.3)
+        return self.client.post("/api/mine", data=json.dumps(body),
+                                content_type="application/json")
+
+    def test_target_restricts_consequents_and_is_reported(self):
+        res = self._mine(target="accident_severity")
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        body = res.get_json()
+        self.assertEqual(body["metrics"]["target"], "accident_severity")
+        self.assertTrue(body["association_rules"])
+        for r in body["association_rules"]:
+            self.assertEqual(len(r["consequent"]), 1)
+            self.assertTrue(r["consequent"][0].startswith("accident_severity="))
+
+    def test_bad_target_is_400(self):
+        for bad in ("citty", "accident_severity=fatal", 5):
+            self.assertEqual(self._mine(target=bad).status_code, 400, bad)
+        res = self._mine(target="city", exclude=["city"])
+        self.assertEqual(res.status_code, 400)
+
+    def test_min_lift_validation_and_effect(self):
+        for bad in (-1, "abc", True, "nan"):
+            self.assertEqual(self._mine(min_lift=bad).status_code, 400, bad)
+        res = self._mine(min_lift=1.5)
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(all(r["lift"] >= 1.5 for r in res.get_json()["association_rules"]))
+        self.assertEqual(res.get_json()["metrics"]["min_lift"], 1.5)
+
+    def test_include_itemsets_flag(self):
+        res = self._mine(include_itemsets=False)
+        self.assertEqual(res.status_code, 200)
+        body = res.get_json()
+        self.assertEqual(body["frequent_itemsets"], [])
+        self.assertGreater(body["metrics"]["frequent_itemset_count"], 0)
+        self.assertGreater(len(self._mine().get_json()["frequent_itemsets"]), 0)
+        self.assertEqual(self._mine(include_itemsets="maybe").status_code, 400)
+        res = self.client.get("/api/mine?min_support=0.3&min_confidence=0.3&include_itemsets=false")
+        self.assertEqual(res.get_json()["frequent_itemsets"], [])
+
     def test_unknown_route(self):
         res = self.client.get("/api/nope")
         self.assertEqual(res.status_code, 404)

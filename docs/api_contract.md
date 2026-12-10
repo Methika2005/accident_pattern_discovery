@@ -68,12 +68,17 @@ Base URL: `http://localhost:5000`
   - `min_confidence` (or `confidence`): Minimum confidence, same format; fraction in `(0, 1]` or a `"%"` string. In a query string, encode the percent sign: `min_confidence=50%25`.
   - `max_k`: Maximum itemset size, a whole number >= 1 (`3`, `"3"` and `3.0` are accepted). Defaults to `4`. Pass `null`, `"none"`, `"all"` or `"unlimited"` for no limit (slower: rule generation grows exponentially with itemset size). Fractions (`2.7`), booleans, `Infinity`, `NaN` and non-numeric text return `400`.
   - `exclude`: Optional list (or comma-separated string in a GET) of attribute names to leave out for this run, e.g. `["city"]`. Valid names are the `attributes_used` from `/api/dataset/stats`. Unknown names, item strings such as `"city=pune"`, and `accident_severity` return `400`.
+  - `target`: Optional attribute name, e.g. `"accident_severity"`. When set, only rules that **predict** that attribute are returned (consequent = one `target=value` item). Unknown names, item strings and attributes also listed in `exclude` return `400`. Omit for all rules.
+  - `min_lift`: Optional number `>= 0` (a plain ratio, never a percentage). Rules with a lower lift are dropped. Useful because most rules on this dataset have lift close to 1.0.
+  - `include_itemsets`: Optional boolean, default `true`. Set `false` to leave out the `frequent_itemsets` list (the response is far smaller at low support); `metrics.frequent_itemset_count` is still reported.
 - **Response** (`200 OK`):
   - `association_rules`: List of rules sorted by lift (descending), **capped at the top 500 rules**.
   - `frequent_itemsets`: List of discovered frequent itemsets with size, count, and support.
   - `metrics`:
     - `min_support`: float
     - `min_confidence`: float
+    - `target`: string or null (echo of the request)
+    - `min_lift`: float or null (echo of the request)
     - `transaction_count`: int
     - `distinct_item_count`: int
     - `frequent_itemset_count`: int
