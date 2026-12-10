@@ -1,7 +1,5 @@
 # Accident Pattern Discovery Using Apriori
 
-[![CI](https://github.com/Methika2005/accident_pattern_discovery/actions/workflows/ci.yml/badge.svg)](https://github.com/Methika2005/accident_pattern_discovery/actions/workflows/ci.yml)
-
 <!-- Live demo link and dashboard screenshots: add here after hosting. -->
 
 ## Overview
