@@ -306,6 +306,105 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(res.status_code, 404)
 
 
+class HostingTestCase(unittest.TestCase):
+    """Production behaviour: caching, CORS, serving the built frontend."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = self.tmp.name
+        self.csv = os.path.join(root, "data.csv")
+        with open(self.csv, "w", encoding="utf-8") as handle:
+            handle.write("\n".join([HEADER, ROW_A, ROW_B, ROW_C]) + "\n")
+        self.dist = os.path.join(root, "dist")
+        os.makedirs(os.path.join(self.dist, "assets"))
+        with open(os.path.join(self.dist, "index.html"), "w") as f:
+            f.write("<!doctype html><title>app</title>")
+        with open(os.path.join(self.dist, "assets", "index-abc123.js"), "w") as f:
+            f.write("console.log(1)")
+        with open(os.path.join(root, "secret.txt"), "w") as f:
+            f.write("top secret")
+
+    def make(self, **kw):
+        return create_app(dataset_path=self.csv, **kw).test_client()
+
+    def test_frontend_is_served_with_spa_fallback(self):
+        client = self.make(frontend_dist=self.dist)
+        home = client.get("/")
+        self.assertEqual(home.status_code, 200)
+        self.assertIn(b"<title>app</title>", home.data)
+        # unknown client-side route -> index.html, so a page refresh works
+        self.assertIn(b"<title>app</title>", client.get("/some/route").data)
+        asset = client.get("/assets/index-abc123.js")
+        self.assertEqual(asset.status_code, 200)
+        self.assertIn("max-age=31536000", asset.headers["Cache-Control"])
+        self.assertNotIn("max-age=31536000", client.get("/").headers.get("Cache-Control", ""))
+
+    def test_unknown_api_routes_are_json_404_not_the_frontend(self):
+        client = self.make(frontend_dist=self.dist)
+        for url in ("/api/nope", "/api", "/api/dataset/nope"):
+            res = client.get(url)
+            self.assertEqual(res.status_code, 404, url)
+            self.assertEqual(res.get_json()["status"], 404, url)
+        self.assertEqual(client.get("/api/health").status_code, 200)
+
+    def test_path_traversal_cannot_read_files_outside_dist(self):
+        client = self.make(frontend_dist=self.dist)
+        for url in ("/../secret.txt", "/..%2fsecret.txt", "/assets/../../secret.txt",
+                    "/%2e%2e/secret.txt", "/assets/%2e%2e/%2e%2e/secret.txt"):
+            res = client.get(url)
+            self.assertNotIn(b"top secret", res.data, url)
+
+    def test_nothing_is_served_without_a_build(self):
+        client = self.make(frontend_dist=os.path.join(self.tmp.name, "missing"))
+        self.assertEqual(client.get("/").status_code, 404)
+        self.assertEqual(client.get("/api/health").status_code, 200)
+
+    def test_identical_mining_requests_are_served_from_cache(self):
+        app = create_app(dataset_path=self.csv)
+        client = app.test_client()
+        cache = app.extensions["mine_cache"]
+        body = {"min_support": 0.5, "min_confidence": 0.5, "exclude": ["city", "road_type"]}
+        first = client.post("/api/mine", json=body)
+        # same request, exclude in another order / with a duplicate
+        again = client.post("/api/mine", json={**body, "exclude": ["road_type", "city", "city"]})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.get_json(), again.get_json())
+        info = cache.cache_info()
+        self.assertEqual((info.misses, info.hits), (1, 1))
+        client.post("/api/mine", json={**body, "min_support": 0.6})
+        self.assertEqual(cache.cache_info().misses, 2)
+
+    def test_errors_are_not_cached_and_do_not_poison_later_requests(self):
+        client = create_app(dataset_path=self.csv).test_client()
+        bad = {"min_support": 0.5, "min_confidence": 0.5, "exclude": ["nope"]}
+        self.assertEqual(client.post("/api/mine", json=bad).status_code, 400)
+        self.assertEqual(client.post("/api/mine", json=bad).status_code, 400)
+        ok = {"min_support": 0.5, "min_confidence": 0.5}
+        self.assertEqual(client.post("/api/mine", json=ok).status_code, 200)
+
+    def test_cors_only_for_configured_origins(self):
+        client = self.make()
+        dev = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
+        self.assertEqual(dev.headers.get("Access-Control-Allow-Origin"), "http://localhost:5173")
+        evil = client.get("/api/health", headers={"Origin": "https://evil.example"})
+        self.assertIsNone(evil.headers.get("Access-Control-Allow-Origin"))
+
+    def test_cors_origins_come_from_the_environment(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"CORS_ORIGINS": "https://a.example, https://b.example/"}):
+            client = self.make()
+        ok = client.get("/api/health", headers={"Origin": "https://b.example"})
+        self.assertEqual(ok.headers.get("Access-Control-Allow-Origin"), "https://b.example")
+        no = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
+        self.assertIsNone(no.headers.get("Access-Control-Allow-Origin"))
+
+    def test_oversized_request_body_is_rejected(self):
+        client = self.make()
+        res = client.post("/api/mine", data="x" * 100_000, content_type="application/json")
+        self.assertEqual(res.status_code, 413)
+
+
 class MissingDatasetApiTest(unittest.TestCase):
     def test_health_503_when_csv_missing(self):
         app = create_app(dataset_path="data/does_not_exist.csv")

@@ -10,22 +10,44 @@ Loads the dataset once at startup, then serves:
     GET  /api/mine                mine with query params
     POST /api/mine                mine with JSON body
 
-Thresholds come from React as fractions (0.05) or percents (5).
+Thresholds are fractions (0.05) or percent strings ("5%").
+
+Deployment (all optional environment variables)
+    FLASK_DEBUG=1       Werkzeug debugger and reloader. Never enable in production.
+    PORT                port for `python app.py` (default 5000)
+    CORS_ORIGINS        comma-separated origins allowed to call /api from another
+                        site; "*" allows all. Not needed when Flask serves the
+                        frontend itself (same origin).
+    FRONTEND_DIST       folder with the built frontend (default ../frontend/dist).
+                        If it contains index.html, Flask serves it at "/".
+
+Production:  gunicorn --chdir backend "app:create_app()"
 """
 
 from __future__ import annotations
 import math
 import os
+from functools import lru_cache
 from typing import Any
 
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
+from werkzeug.exceptions import NotFound
+from werkzeug.utils import safe_join
 
 from apriori import AprioriError, run_apriori
 from preprocessing import PreprocessingError, get_dataset_preview, load_and_preprocess
 
 DATASET_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "data", "indian_roads_dataset.csv")
+
+DEFAULT_FRONTEND_DIST = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend", "dist"
+)
+
+#: Origins allowed to call the API from a browser when none are configured:
+#: the Vite dev server. (Same-origin requests never need CORS.)
+DEFAULT_CORS_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 SEVERITY_ATTRIBUTE = "accident_severity"
 
@@ -257,9 +279,27 @@ def _mining_args():
     }
 
 
-def create_app(dataset_path: str | None = None) -> Flask:
+def _cors_origins() -> list[str] | str:
+    raw = os.environ.get("CORS_ORIGINS", "").strip()
+    if not raw:
+        return DEFAULT_CORS_ORIGINS
+    if raw == "*":
+        return "*"
+    return [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+
+
+def create_app(
+    dataset_path: str | None = None, frontend_dist: str | None = None
+) -> Flask:
+    """
+    dataset_path  : CSV to mine (default: backend/data/indian_roads_dataset.csv).
+    frontend_dist : folder of the built frontend to serve at "/". Default: the
+                    FRONTEND_DIST environment variable, else ../frontend/dist.
+                    Nothing is served if it has no index.html.
+    """
     app = Flask(__name__)
-    CORS(app)
+    app.config["MAX_CONTENT_LENGTH"] = 64 * 1024  # a mining request is a few hundred bytes
+    CORS(app, resources={r"/api/*": {"origins": _cors_origins()}})
 
     path = dataset_path or DATASET_PATH
     state: dict[str, Any] = {
@@ -302,6 +342,10 @@ def create_app(dataset_path: str | None = None) -> Flask:
     def handle_405(_exc):
         return _error_payload("Method not allowed.", 405)
 
+    @app.errorhandler(413)
+    def handle_413(_exc):
+        return _error_payload("Request body too large.", 413)
+
     @app.errorhandler(500)
     def handle_500(_exc):
         return _error_payload("Internal server error.", 500)
@@ -339,24 +383,25 @@ def create_app(dataset_path: str | None = None) -> Flask:
             raise ApiError(str(exc), status_code=503)
         return jsonify(preview)
 
-    @app.route("/api/mine", methods=["GET", "POST"])
-    def mine():
+    @lru_cache(maxsize=64)
+    def mine_cached(min_support, min_confidence, max_k, exclude, target,
+                    min_lift, include_itemsets):
+        """
+        The dataset is fixed, so one parameter set always gives one answer.
+        Mining takes a few seconds at low support; repeated requests (and a
+        user re-running the same analysis) are served from memory.
+        """
         transactions, stats = require_dataset()
-        args = _mining_args()
-        target = _parse_target(args["raw_target"], stats["attributes_used"])
-        if target and target in args["exclude"]:
-            raise ApiError("target cannot also be listed in exclude.")
-        working = _filter_transactions(
-            transactions, args["exclude"], stats["attributes_used"]
-        )
+        exclude = list(exclude)
+        working = _filter_transactions(transactions, exclude, stats["attributes_used"])
         result = run_apriori(
             working,
-            min_support=args["min_support"],
-            min_confidence=args["min_confidence"],
-            max_k=args["max_k"],
+            min_support=min_support,
+            min_confidence=min_confidence,
+            max_k=max_k,
             target=target,
-            min_lift=args["min_lift"],
-            include_itemsets=args["include_itemsets"],
+            min_lift=min_lift,
+            include_itemsets=include_itemsets,
         )
         total_rules = len(result["association_rules"])
         result["association_rules"] = result["association_rules"][:MAX_RULES_RETURNED]
@@ -365,7 +410,7 @@ def create_app(dataset_path: str | None = None) -> Flask:
         result["metrics"]["rules_capped"] = total_rules > len(result["association_rules"])
         result["metrics"]["max_rules_returned"] = MAX_RULES_RETURNED
 
-        excluded = set(args["exclude"])
+        excluded = set(exclude)
         result["dataset"] = {
             "source_file": stats.get("source_file"),
             "transaction_count": result["metrics"]["transaction_count"],
@@ -383,7 +428,45 @@ def create_app(dataset_path: str | None = None) -> Flask:
             "These are patterns in this dataset, not real-world findings "
             "or causal claims."
         )
-        return jsonify(result)
+        return result
+
+    app.extensions["mine_cache"] = mine_cached  # exposed for tests / diagnostics
+
+    @app.route("/api/mine", methods=["GET", "POST"])
+    def mine():
+        _transactions, stats = require_dataset()
+        args = _mining_args()
+        target = _parse_target(args["raw_target"], stats["attributes_used"])
+        if target and target in args["exclude"]:
+            raise ApiError("target cannot also be listed in exclude.")
+        # Sorted and de-duplicated so ["a", "b"] and ["b", "a"] share a cache entry.
+        exclude = tuple(sorted(set(args["exclude"])))
+        # Cached results are shared and must not be modified by callers.
+        return jsonify(
+            mine_cached(
+                args["min_support"], args["min_confidence"], args["max_k"],
+                exclude, target, args["min_lift"], args["include_itemsets"],
+            )
+        )
+
+    # ---- built frontend (single-service deployment) ------------------------
+    dist = os.path.abspath(
+        frontend_dist or os.environ.get("FRONTEND_DIST") or DEFAULT_FRONTEND_DIST
+    )
+    if os.path.isfile(os.path.join(dist, "index.html")):
+
+        @app.get("/", defaults={"path": ""})
+        @app.get("/<path:path>")
+        def frontend(path: str):
+            if path == "api" or path.startswith("api/"):
+                raise NotFound()  # unknown API routes stay JSON 404s
+            if path and safe_join(dist, path) and os.path.isfile(safe_join(dist, path)):
+                # Vite fingerprints files under /assets, so they can be cached for good.
+                long_cache = path.startswith("assets/")
+                return send_from_directory(
+                    dist, path, max_age=31536000 if long_cache else 0
+                )
+            return send_from_directory(dist, "index.html", max_age=0)  # client-side app
 
     return app
 
@@ -403,4 +486,8 @@ def __getattr__(name: str):
 
 
 if __name__ == "__main__":
-    create_app().run(debug=True, port=5000)
+    # Development server. In production use gunicorn (see the module docstring).
+    create_app().run(
+        debug=os.environ.get("FLASK_DEBUG", "").lower() in ("1", "true", "yes"),
+        port=int(os.environ.get("PORT", "5000")),
+    )

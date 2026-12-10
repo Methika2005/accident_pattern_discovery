@@ -1,0 +1,8 @@
+# Render Blueprint: one web service that serves the API and the dashboard.
+# See docs/deployment.md for the steps.
+services:
+  - type: web
+    name: accident-pattern-discovery
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
