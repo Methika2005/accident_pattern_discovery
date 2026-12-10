@@ -75,10 +75,40 @@ class ApiTestCase(unittest.TestCase):
         self.assertGreater(body["metrics"]["frequent_itemset_count"], 0)
         self.assertIn("disclaimer", body)
 
-    def test_mine_get_accepts_percent(self):
-        res = self.client.get("/api/mine?min_support=50&min_confidence=50")
+    def test_mine_get_accepts_percent_string(self):
+        # "%" must be URL-encoded as %25 in a query string.
+        res = self.client.get("/api/mine?min_support=50%25&min_confidence=50%25")
         self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
         self.assertEqual(res.get_json()["metrics"]["min_support"], 0.5)
+        self.assertEqual(res.get_json()["metrics"]["min_confidence"], 0.5)
+
+    def test_bare_number_above_one_is_rejected_not_guessed(self):
+        for bad in (5, 50, 100, 1.5, "5"):
+            res = self.client.post(
+                "/api/mine",
+                data=json.dumps({"min_support": 0.5, "min_confidence": bad}),
+                content_type="application/json",
+            )
+            self.assertEqual(res.status_code, 400, bad)
+            self.assertIn("min_confidence", res.get_json()["error"])
+
+    def test_one_means_one_hundred_percent(self):
+        res = self.client.post(
+            "/api/mine",
+            data=json.dumps({"min_support": 0.5, "min_confidence": 1}),
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json()["metrics"]["min_confidence"], 1.0)
+
+    def test_percent_string_bounds(self):
+        for bad in ("0%", "101%", "-5%", "abc%"):
+            res = self.client.post(
+                "/api/mine",
+                data=json.dumps({"min_support": 0.5, "min_confidence": bad}),
+                content_type="application/json",
+            )
+            self.assertEqual(res.status_code, 400, bad)
 
     def test_missing_thresholds_are_400(self):
         res = self.client.post(
@@ -108,7 +138,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertIn("cannot be lower than 0.01", res.get_json()["error"])
 
         # Also test percent format below 1% (e.g. "0.5%")
-        res_pct = self.client.get("/api/mine?min_support=0.5%&min_confidence=50")
+        res_pct = self.client.get("/api/mine?min_support=0.5%25&min_confidence=0.5")
         self.assertEqual(res_pct.status_code, 400)
         self.assertIn("cannot be lower than 0.01", res_pct.get_json()["error"])
 
@@ -127,24 +157,88 @@ class ApiTestCase(unittest.TestCase):
         self.assertLessEqual(metrics["rules_returned"], 500)
 
     def test_mine_accepts_max_k_none(self):
-        # Test max_k as null/none in JSON
+        # Only checks that null/"none" is passed through as "no limit". Support
+        # 1.0 keeps mining trivial: with max_k=None, the near-identical rows in
+        # this tiny fixture would otherwise produce ~1.6M rules and take ~30 s.
         res = self.client.post(
             "/api/mine",
-            data=json.dumps({"min_support": 0.5, "min_confidence": 0.5, "max_k": None}),
+            data=json.dumps({"min_support": 1.0, "min_confidence": 1.0, "max_k": None}),
             content_type="application/json",
         )
         self.assertEqual(res.status_code, 200)
         self.assertIsNone(res.get_json()["metrics"]["max_k"])
 
-        # Test max_k as "none" via query param
-        res_get = self.client.get("/api/mine?min_support=50&min_confidence=50&max_k=none")
+        res_get = self.client.get("/api/mine?min_support=1&min_confidence=1&max_k=none")
         self.assertEqual(res_get.status_code, 200)
         self.assertIsNone(res_get.get_json()["metrics"]["max_k"])
 
     def test_mine_defaults_max_k_to_4(self):
-        res = self.client.get("/api/mine?min_support=50&min_confidence=50")
+        res = self.client.get("/api/mine?min_support=0.5&min_confidence=0.5")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.get_json()["metrics"]["max_k"], 4)
+
+    def test_max_k_accepts_whole_numbers_in_any_form(self):
+        for given, want in ((2, 2), ("3", 3), (2.0, 2)):
+            res = self.client.post(
+                "/api/mine",
+                data=json.dumps({"min_support": 0.5, "min_confidence": 0.5, "max_k": given}),
+                content_type="application/json",
+            )
+            self.assertEqual(res.status_code, 200, given)
+            self.assertEqual(res.get_json()["metrics"]["max_k"], want)
+
+    def test_max_k_garbage_is_400_not_500_or_silently_coerced(self):
+        for raw in ("2.7", "true", "false", '"abc"', '"-1"', "0", "-3", "[]", "{}",
+                    "Infinity", "-Infinity", "NaN", '"2.5"', "1e400"):
+            res = self.client.post(
+                "/api/mine",
+                data='{"min_support": 0.5, "min_confidence": 0.5, "max_k": %s}' % raw,
+                content_type="application/json",
+            )
+            self.assertEqual(res.status_code, 400, raw)
+            self.assertIn("max_k", res.get_json()["error"])
+
+    def test_unknown_exclude_name_is_400_and_lists_valid_names(self):
+        res = self.client.post(
+            "/api/mine",
+            data=json.dumps({"min_support": 0.5, "min_confidence": 0.5,
+                             "exclude": ["citty"]}),
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 400)
+        err = res.get_json()["error"]
+        self.assertIn("citty", err)
+        self.assertIn("city", err)  # valid names are listed
+
+    def test_exclude_item_string_is_400(self):
+        res = self.client.post(
+            "/api/mine",
+            data=json.dumps({"min_support": 0.5, "min_confidence": 0.5,
+                             "exclude": ["city=pune"]}),
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 400)
+
+    def test_exclude_is_reflected_consistently_in_response(self):
+        base = self.client.get("/api/mine?min_support=0.3&min_confidence=0.5").get_json()
+        res = self.client.post(
+            "/api/mine",
+            data=json.dumps({"min_support": 0.3, "min_confidence": 0.5,
+                             "exclude": ["city", "city", "road_type"]}),
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        body = res.get_json()
+        ds = body["dataset"]
+        self.assertEqual(ds["excluded_for_this_run"], ["city", "road_type"])
+        self.assertNotIn("city", ds["attributes_used"])
+        self.assertNotIn("road_type", ds["attributes_used"])
+        self.assertNotIn("city", ds["attribute_values"])
+        self.assertLess(ds["distinct_item_count"], base["dataset"]["distinct_item_count"])
+        self.assertEqual(ds["distinct_item_count"], body["metrics"]["distinct_item_count"])
+        for item in (i for r in body["association_rules"]
+                     for i in r["antecedent"] + r["consequent"]):
+            self.assertFalse(item.startswith(("city=", "road_type=")), item)
 
     def test_invalid_json_is_400(self):
         res = self.client.post(

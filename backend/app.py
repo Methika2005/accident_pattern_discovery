@@ -47,37 +47,41 @@ MAX_RULES_RETURNED = 500
 
 
 def _parse_threshold(value: Any, name: str, min_floor: float = 0.0) -> float:
-    """Accept 0.05 or '5' / '5%' and return a fraction in (0, 1]."""
+    """
+    Return a fraction in (0, 1].
+
+    A bare number is always a fraction (0.05 = 5%, 1 = 100%). A percentage must
+    be written as a string with a percent sign ("5%"). Bare numbers above 1 are
+    rejected rather than guessed at, because 1 would otherwise be ambiguous
+    (1% or 100%?).
+    """
     if value is None or value == "":
         raise ApiError(f"{name} is required.")
     if isinstance(value, bool):
         raise ApiError(f"{name} must be a number.")
-    is_percent_str = False
+    is_percent = False
     if isinstance(value, str):
-        raw_text = value.strip()
-        if raw_text.endswith("%"):
-            is_percent_str = True
-        text = raw_text.rstrip("%").strip()
+        text = value.strip()
+        is_percent = text.endswith("%")
         try:
-            value = float(text)
+            value = float(text.rstrip("%").strip())
         except ValueError as exc:
             raise ApiError(f"{name} must be a number.") from exc
-    if not isinstance(value, (int, float)):
+    elif not isinstance(value, (int, float)):
         raise ApiError(f"{name} must be a number.")
     value = float(value)
     if not math.isfinite(value):
-         raise ApiError(f"{name} must be a finite number.")
-    if is_percent_str:
+        raise ApiError(f"{name} must be a finite number.")
+    if is_percent:
         if value <= 0 or value > 100:
-            raise ApiError(f"{name} must be between 0 and 100%.")
-        value = value / 100.0
-    elif value > 1:
-        if value > 100:
-            raise ApiError(f"{name} must be between 0 and 1, or a percentage 0-100.")
-        value = value / 100.0
-    if value <= 0 or value > 1:
-        raise ApiError(f"{name} must be > 0 and <= 1 (or 1-100 as a percent).")
-    if value < min_floor:
+            raise ApiError(f"{name} must be between 0% and 100%.")
+        value /= 100.0
+    elif value <= 0 or value > 1:
+        raise ApiError(
+            f"{name} must be a fraction > 0 and <= 1 (e.g. 0.05), "
+            f"or a percentage string such as \"5%\" (got {value})."
+        )
+    if value < min_floor - 1e-12:
         raise ApiError(
             f"{name} cannot be lower than {min_floor} ({min_floor * 100:.0f}%)."
         )
@@ -105,40 +109,55 @@ _MISSING = object()
 
 def _parse_max_k(value: Any) -> int | None:
     """
-    Parse max_k parameter.
-    If omitted or empty string, defaults to DEFAULT_MAX_K (4).
-    If explicitly None, null, 'none', 'all', 'unlimited', returns None (no limit).
-    If positive integer, returns that integer.
+    Largest itemset size to search.
+
+    Omitted or "" -> DEFAULT_MAX_K. null / "none" / "all" / "unlimited" -> None
+    (no limit). Otherwise a whole number >= 1; booleans, fractions such as 2.7,
+    Infinity and NaN are rejected instead of being silently coerced.
     """
+    bad = ApiError("max_k must be a whole number >= 1, or null for no limit.")
     if value is _MISSING:
         return DEFAULT_MAX_K
     if value is None:
         return None
     if isinstance(value, str):
-        stripped = value.strip().lower()
-        if stripped == "":
+        text = value.strip().lower()
+        if text == "":
             return DEFAULT_MAX_K
-        if stripped in ("none", "null", "all", "unlimited"):
+        if text in ("none", "null", "all", "unlimited"):
             return None
-    try:
-        max_k = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ApiError("max_k must be a positive integer or null.") from exc
-    if max_k < 1:
-        raise ApiError("max_k must be a positive integer or null.")
-    return max_k
+        if not text.isascii() or not text.isdigit():
+            raise bad
+        value = int(text)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise bad
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise bad
+        value = int(value)
+    if value < 1:
+        raise bad
+    return value
 
 
-def _filter_transactions(transactions: list[set], exclude: list[str]) -> list[set]:
+def _filter_transactions(
+    transactions: list[set], exclude: list[str], known_attributes: list[str]
+) -> list[set]:
+    """Drop every item of the excluded attributes from each transaction."""
     if not exclude:
         return transactions
-    unknown = [name for name in exclude if "=" in name]
-    if unknown:
+    if any("=" in name for name in exclude):
         raise ApiError(
             "exclude expects attribute names (e.g. 'city'), not item strings."
         )
     if SEVERITY_ATTRIBUTE in exclude:
         raise ApiError(f"{SEVERITY_ATTRIBUTE} cannot be excluded.")
+    unknown = sorted(set(exclude) - set(known_attributes))
+    if unknown:
+        raise ApiError(
+            "Unknown attribute(s) in exclude: " + ", ".join(unknown)
+            + ". Valid attributes: " + ", ".join(known_attributes) + "."
+        )
     prefixes = tuple(f"{name}=" for name in exclude)
     filtered = []
     for txn in transactions:
@@ -266,7 +285,9 @@ def create_app(dataset_path: str | None = None) -> Flask:
     def mine():
         transactions, stats = require_dataset()
         args = _mining_args()
-        working = _filter_transactions(transactions, args["exclude"])
+        working = _filter_transactions(
+            transactions, args["exclude"], stats["attributes_used"]
+        )
         result = run_apriori(
             working,
             min_support=args["min_support"],
@@ -280,13 +301,19 @@ def create_app(dataset_path: str | None = None) -> Flask:
         result["metrics"]["rules_capped"] = total_rules > len(result["association_rules"])
         result["metrics"]["max_rules_returned"] = MAX_RULES_RETURNED
 
+        excluded = set(args["exclude"])
         result["dataset"] = {
             "source_file": stats.get("source_file"),
-            "transaction_count": stats.get("transaction_count"),
-            "distinct_item_count": stats.get("distinct_item_count"),
-            "attributes_used": stats.get("attributes_used"),
-            "attribute_values": stats.get("attribute_values"),
-            "excluded_for_this_run": args["exclude"],
+            "transaction_count": result["metrics"]["transaction_count"],
+            "distinct_item_count": len({i for t in working for i in t}),
+            "attributes_used": [
+                a for a in stats["attributes_used"] if a not in excluded
+            ],
+            "attribute_values": {
+                a: v for a, v in stats["attribute_values"].items()
+                if a not in excluded
+            },
+            "excluded_for_this_run": sorted(excluded),
         }
         result["disclaimer"] = (
             "These are patterns in this dataset, not real-world findings "

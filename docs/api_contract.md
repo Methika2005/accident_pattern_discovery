@@ -62,10 +62,10 @@ Base URL: `http://localhost:5000`
 ### 4. Apriori Rule Mining
 - **Endpoint**: `POST /api/mine` or `GET /api/mine`
 - **Parameters / JSON Body**:
-  - `min_support` (or `support`): Minimum support threshold as a fraction `(0.01 to 1.0]` or percentage `(1% to 100%)`. **Floor is strictly 1% (0.01)**.
-  - `min_confidence` (or `confidence`): Minimum confidence threshold as a fraction `(0.0 to 1.0]` or percentage `(0% to 100%)`.
-  - `max_k`: Maximum size of frequent itemsets. Defaults to `4`. Pass `null`, `"none"`, `"unlimited"` for no size limit.
-  - `exclude`: Optional list of column attribute names to exclude from transactions (e.g. `["city"]`).
+  - `min_support` (or `support`): Minimum support. A bare number is a **fraction** in `[0.01, 1]` (`0.05` = 5%, `1` = 100%). A percentage must be a string with a percent sign, e.g. `"5%"`. Bare numbers above 1 (e.g. `5`) are rejected with `400`, not guessed. **Floor is 1% (0.01).**
+  - `min_confidence` (or `confidence`): Minimum confidence, same format; fraction in `(0, 1]` or a `"%"` string. In a query string, encode the percent sign: `min_confidence=50%25`.
+  - `max_k`: Maximum itemset size, a whole number >= 1 (`3`, `"3"` and `3.0` are accepted). Defaults to `4`. Pass `null`, `"none"`, `"all"` or `"unlimited"` for no limit (slower: rule generation grows exponentially with itemset size). Fractions (`2.7`), booleans, `Infinity`, `NaN` and non-numeric text return `400`.
+  - `exclude`: Optional list (or comma-separated string in a GET) of attribute names to leave out for this run, e.g. `["city"]`. Valid names are the `attributes_used` from `/api/dataset/stats`. Unknown names, item strings such as `"city=pune"`, and `accident_severity` return `400`.
 - **Response** (`200 OK`):
   - `association_rules`: List of rules sorted by lift (descending), **capped at the top 500 rules**.
   - `frequent_itemsets`: List of discovered frequent itemsets with size, count, and support.
@@ -81,7 +81,7 @@ Base URL: `http://localhost:5000`
     - `max_rules_returned`: int (`500`)
     - `max_k`: int or null
     - `elapsed_seconds`: float
-  - `dataset`: Metadata on current run transactions.
+  - `dataset`: Metadata for this run: `attributes_used`, `attribute_values` and `distinct_item_count` reflect the attributes left after `exclude`; `excluded_for_this_run` lists what was removed.
   - `disclaimer`: Contextual guidance warning on synthetic data.
 
 ---
