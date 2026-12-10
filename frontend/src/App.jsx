@@ -269,11 +269,11 @@ function normalizeRule(rule, index) {
     id: index + 1,
     condition:
       (Array.isArray(antecedent)
-        ? antecedent.map(formatItemLabel).join(", ")
+        ? antecedent.map(formatItemLabel).join(" and ")
         : formatItemLabel(toText(antecedent))) || "—",
     result:
       (Array.isArray(consequent)
-        ? consequent.map(formatItemLabel).join(", ")
+        ? consequent.map(formatItemLabel).join(" and ")
         : formatItemLabel(toText(consequent))) || "—",
     support: formatPercentage(Number.isFinite(rawSupport) ? rawSupport : null),
     confidence: formatPercentage(
@@ -289,14 +289,14 @@ function normalizeRule(rule, index) {
 function KeyInference({ takeaway, evidence, caveat }) {
   return (
     <div className="key-inference mt-4 px-4 py-3">
-      <p className="text-sm font-semibold text-slate-900">
+      <p className="text-sm font-semibold text-white">
         {takeaway || "Key inference"}
       </p>
-      <p className="mt-1 text-sm leading-6 text-slate-700">
+      <p className="mt-1 text-sm leading-6 text-slate-200">
         {evidence}
       </p>
       {caveat && (
-        <p className="mt-1 text-xs leading-5 text-slate-500">{caveat}</p>
+        <p className="mt-1 text-xs leading-5 text-slate-400">{caveat}</p>
       )}
     </div>
   );
@@ -358,10 +358,13 @@ function App() {
   // Input fields store strings so they can be temporarily empty while editing.
   const [support, setSupport] = useState("0.05");
   const [confidence, setConfidence] = useState("0.5");
+  const [onlySeverity, setOnlySeverity] = useState(true);
+  const [minLift, setMinLift] = useState("");
 
   const [stats, setStats] = useState(null);
   const [rules, setRules] = useState([]);
   const [frequentItemsetCount, setFrequentItemsetCount] = useState(null);
+  const [runSummary, setRunSummary] = useState(null);
   const [apiHealth, setApiHealth] = useState({
     status: "checking",
     message: "Checking backend connection...",
@@ -459,7 +462,17 @@ function App() {
       return;
     }
 
+    const minLiftValue = minLift.trim() === "" ? null : Number(minLift);
+    if (
+      minLiftValue !== null &&
+      (!Number.isFinite(minLiftValue) || minLiftValue < 0)
+    ) {
+      setError("Minimum lift must be a number of 0 or more, or left empty.");
+      return;
+    }
+
     setRules([]);
+    setRunSummary(null);
     setFrequentItemsetCount(null);
     setLastRun(null);
     setAnalysisParameters(null);
@@ -471,6 +484,8 @@ function App() {
         min_support: supportValue,
         min_confidence: confidenceValue,
         max_k: 4,
+        target: onlySeverity ? "accident_severity" : null,
+        min_lift: minLiftValue,
       });
 
       const returnedRules =
@@ -510,15 +525,27 @@ function App() {
           null
       );
 
+      // The API returns at most a fixed number of rules (best lift first);
+      // metrics.rule_count is the true total before that cap.
+      const totalRules = Number.isFinite(result?.metrics?.rule_count)
+        ? result.metrics.rule_count
+        : returnedRules.length;
+      const capped = totalRules > returnedRules.length;
+      setRunSummary({ totalRules, capped });
+
       setLastRun(new Date());
       setAnalysisParameters({
         support: supportValue,
         confidence: confidenceValue,
+        severityOnly: onlySeverity,
+        minLift: minLiftValue,
       });
       setAnalysisStatus(returnedRules.length > 0 ? "success" : "empty");
       setNotice(
         returnedRules.length > 0
-          ? `Analysis complete. ${returnedRules.length} association rule(s) returned.`
+          ? capped
+            ? `Analysis complete. ${formatNumber(totalRules)} rules matched; showing the top ${formatNumber(returnedRules.length)} by lift.`
+            : `Analysis complete. ${formatNumber(totalRules)} association rule(s) found.`
           : "Analysis complete. No association rules met the selected thresholds."
       );
     } catch (err) {
@@ -678,9 +705,26 @@ function App() {
       rule.liftValue > strongest.liftValue ? rule : strongest
     );
 
+    // Lift is how much more often the result occurs with the condition than
+    // overall: 1 = no difference, so only values clearly above 1 are notable.
+    const lift = strongestRule.liftValue;
+    let takeaway;
+    let caveat;
+    if (lift >= 1.5) {
+      takeaway = "This combination occurs noticeably more often than chance alone would suggest.";
+      caveat = "An association within this dataset, not evidence of cause or real-world risk.";
+    } else if (lift >= 1.1) {
+      takeaway = "Only a weak association was found.";
+      caveat = "A lift this close to 1 is small and may be sampling noise; do not read it as a finding.";
+    } else {
+      takeaway = "No meaningful association was found.";
+      caveat = "Lift near 1 means the condition barely changes how often the result occurs. Finding no strong pattern is a valid result.";
+    }
+
     return {
-      takeaway: "This combination is worth investigating.",
-      evidence: `In records containing ${strongestRule.condition}, ${strongestRule.result} appeared in ${formatPercentage(strongestRule.confidenceValue / 100)} of cases (confidence). Support was ${strongestRule.support} and lift was ${strongestRule.lift}.`,
+      takeaway,
+      evidence: `Strongest rule by lift: in records containing ${strongestRule.condition}, ${strongestRule.result} appeared in ${formatPercentage(strongestRule.confidenceValue / 100)} of cases (confidence). Support was ${strongestRule.support} and lift was ${strongestRule.lift}.`,
+      caveat,
     };
   }, [rulePoints, rules.length]);
 
@@ -691,40 +735,11 @@ function App() {
     "total_attributes",
   ]);
 
-  const droppedRows = getFirstValue(stats, [
-    "dropped_rows",
-    "rows_dropped",
-    "dropped_records",
-  ]);
-
-  const attributesExcluded = getFirstValue(stats, [
-    "attributes_excluded",
-    "excluded_attributes",
-  ]);
-
-  const attributeValues = getFirstValue(stats, [
-    "attribute_values",
-    "unique_values",
-    "categorical_values",
-  ]);
-
   const attributeCount =
     Array.isArray(attributesUsed) ||
     (attributesUsed && typeof attributesUsed === "object")
       ? Object.keys(attributesUsed).length
       : attributesUsed;
-
-  const excludedCount =
-    Array.isArray(attributesExcluded) ||
-    (attributesExcluded && typeof attributesExcluded === "object")
-      ? Object.keys(attributesExcluded).length
-      : attributesExcluded;
-
-  const valueCount =
-    Array.isArray(attributeValues) ||
-    (attributeValues && typeof attributeValues === "object")
-      ? Object.keys(attributeValues).length
-      : attributeValues;
 
   const navItems = [
     { label: "Overview", icon: Gauge },
@@ -985,10 +1000,14 @@ function App() {
                   label="Association rules"
                   value={
                     analysisStatus === "success" || analysisStatus === "empty"
-                      ? formatNumber(rules.length)
+                      ? formatNumber(runSummary?.totalRules ?? rules.length)
                       : "—"
                   }
-                  description="Rules returned by the latest successful analysis"
+                  description={
+                    runSummary?.capped
+                      ? `Rules matching the thresholds (top ${formatNumber(rules.length)} by lift shown)`
+                      : "Rules matching the latest analysis"
+                  }
                   accent="bg-emerald-400/10 text-emerald-300"
                 />
                 <MetricCard
@@ -1064,6 +1083,58 @@ function App() {
                       Minimum share of records containing the antecedent that
                       must also contain the consequent. Enter 0.01–1; 0.5
                       means 50%.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-6 grid gap-6 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="min-lift"
+                      className="mb-2 block text-sm font-medium text-slate-200"
+                    >
+                      Minimum lift (optional)
+                    </label>
+                    <input
+                      id="min-lift"
+                      type="number"
+                      min="0"
+                      step="0.1"
+                      value={minLift}
+                      onChange={(event) => setMinLift(event.target.value)}
+                      placeholder="e.g. 1.2"
+                      aria-describedby="min-lift-help"
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/10"
+                    />
+                    <p
+                      id="min-lift-help"
+                      className="mt-2 text-xs leading-5 text-slate-500"
+                    >
+                      Hide rules whose lift is below this value. A lift of 1
+                      means no association, and most rules here sit close to 1.
+                    </p>
+                  </div>
+
+                  <div>
+                    <p className="mb-2 block text-sm font-medium text-slate-200">
+                      Rule focus
+                    </p>
+                    <label className="flex cursor-pointer items-start gap-3 text-sm text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={onlySeverity}
+                        onChange={(event) => setOnlySeverity(event.target.checked)}
+                        aria-describedby="severity-help"
+                        className="mt-1 size-4 accent-cyan-400"
+                      />
+                      <span>Only rules that predict accident severity</span>
+                    </label>
+                    <p
+                      id="severity-help"
+                      className="mt-2 text-xs leading-5 text-slate-500"
+                    >
+                      Keeps rules whose result is fatal, major or minor. Turn
+                      off to see associations between any attributes.
                     </p>
                   </div>
                 </div>
@@ -1455,7 +1526,9 @@ function App() {
                     </h3>
                     <p className="mt-1 text-xs text-slate-500">
                       {analysisStatus === "success"
-                        ? `${rules.length} rule(s) from the latest successful analysis`
+                        ? runSummary?.capped
+                          ? `Showing the top ${formatNumber(rules.length)} of ${formatNumber(runSummary.totalRules)} rules, ranked by lift`
+                          : `${rules.length} rule(s) from the latest successful analysis`
                         : analysisStatus === "empty"
                           ? "No rules met the latest selected thresholds"
                           : analysisStatus === "loading"
@@ -1476,6 +1549,16 @@ function App() {
                         Minimum confidence:{" "}
                         {formatPercentage(analysisParameters.confidence)}
                       </span>
+                      <span className="rounded-lg bg-slate-800 px-3 py-2 text-slate-300">
+                        {analysisParameters.severityOnly
+                          ? "Predicting accident severity"
+                          : "All rules"}
+                      </span>
+                      {analysisParameters.minLift != null && (
+                        <span className="rounded-lg bg-slate-800 px-3 py-2 text-slate-300">
+                          Minimum lift: {analysisParameters.minLift}
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1544,8 +1627,8 @@ function App() {
                               {rule.lift}
                             </td>
                             <td className="rule-explanation max-w-sm whitespace-normal px-5 py-4 text-xs leading-5 text-slate-400">
-                              When {rule.condition} appears, {rule.result} also
-                              appears
+                              In records with {rule.condition}, {rule.result}{" "}
+                              also occurs
                               {rule.confidence !== "—" &&
                                 ` in ${rule.confidence} of records containing the antecedent`}
                               ; lift is {rule.lift}.
