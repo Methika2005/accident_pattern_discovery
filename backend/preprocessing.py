@@ -36,12 +36,14 @@ What the pipeline does
 
 from __future__ import annotations
 
+import logging
 import os
-import re
 from collections import Counter
 from typing import Iterable
 
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 
 # --------------------------------------------------------------------------
@@ -98,6 +100,14 @@ MISSING_TOKENS = {"", "nan", "null", "n/a", "na", "unknown", "?", "-", "--"}
 #: (99%+ of rows would carry it and it would swamp every real pattern).
 NO_FESTIVAL_TOKENS = {"none", "no", "no festival"}
 
+#: Accepted formats of the `date` column, tried in this order. The shipped CSV
+#: uses DD-MM-YYYY (e.g. 22-10-2023); ISO (2023-10-22) is accepted as well.
+DATE_FORMATS = ("%d-%m-%Y", "ISO8601")
+
+#: Attributes that may legitimately yield no item for any record (e.g. a file
+#: where every row says festival = "None"), so they never trigger a warning.
+MAY_BE_EMPTY = {"festival"}
+
 SEASONS = {  # month -> season (Indian climate calendar)
     12: "winter", 1: "winter", 2: "winter",
     3: "summer", 4: "summer", 5: "summer",
@@ -144,8 +154,23 @@ def _bin_temperature(temp: pd.Series) -> pd.Series:
     return out
 
 
+def _parse_dates(date: pd.Series) -> pd.Series:
+    """
+    Parse the `date` column, trying each format in DATE_FORMATS per value.
+
+    Formats are tried one at a time (not guessed), so a value such as
+    "05-10-2023" is always read day-first (5 October), never as 10 May.
+    Anything that matches no format becomes NaT.
+    """
+    cleaned = _clean_text(date)
+    parsed = pd.to_datetime(cleaned, format=DATE_FORMATS[0], errors="coerce")
+    for fmt in DATE_FORMATS[1:]:
+        parsed = parsed.fillna(pd.to_datetime(cleaned, format=fmt, errors="coerce"))
+    return parsed
+
+
 def _season_from_date(date: pd.Series) -> pd.Series:
-    month = pd.to_datetime(_clean_text(date), format="ISO8601", errors="coerce").dt.month
+    month = _parse_dates(date).dt.month
     return month.map(SEASONS).astype("string")
 
 
@@ -275,6 +300,18 @@ def load_and_preprocess(csv_path: str, exclude: Iterable[str] | None = None):
     dropped_duplicates = int(dup_mask.sum())
     items = items[~dup_mask]
 
+    # An attribute with no value in any record means a parsing problem (for
+    # example an unexpected date format), not a real pattern. Say so loudly
+    # instead of silently mining one attribute fewer.
+    warnings = []
+    if len(items):
+        for col in items.columns:
+            if col not in MAY_BE_EMPTY and items[col].isna().all():
+                message = (f"Attribute '{col}' has no usable value in any record "
+                           "and was skipped. Check the format of the source column.")
+                warnings.append(message)
+                logger.warning(message)
+
     # Transactions
     transactions = [_row_to_items(row) for _, row in items.iterrows()]
     transactions = [t for t in transactions if t]  # never emit an empty basket
@@ -304,6 +341,7 @@ def load_and_preprocess(csv_path: str, exclude: Iterable[str] | None = None):
         "missing_values_per_attribute": {
             col: int(items[col].isna().sum()) for col in items.columns
         },
+        "warnings": warnings,
         "distinct_item_count": len(item_counts),
         "avg_items_per_transaction": round(
             sum(len(t) for t in transactions) / n, 3) if n else 0.0,

@@ -11,7 +11,7 @@ The Kaggle page does not state how the records were collected, and the data
 itself looks **synthetic or simulated**, not official police records:
 - Categories are almost perfectly evenly distributed (e.g. each of the 3 road
   types is about 33%, each of the 5 causes about 20%, each of the 6 lane counts about 17%).
-- `weather` fully determines `visibility`, and `city` fully determines `state`.
+- `weather` almost determines `visibility` (clear is always high, fog always low, rain is split about 50/50 between low and medium), and `city` fully determines `state`.
 - `cause = weather` occurs equally often in clear, fog and rain.
 
 So any rule found should be described as **a pattern in this dataset**, not as
@@ -27,7 +27,7 @@ reporting it honestly is a valid result.
 | city | Yes | `city=pune` |
 | state | No | Duplicate of `city` |
 | latitude, longitude | No | Raw coordinates, not categories |
-| date | Derived | Month -> `season` (winter / summer / monsoon / post_monsoon) |
+| date | Derived | Month -> `season` (winter / summer / monsoon / post_monsoon). The CSV stores dates as `DD-MM-YYYY`; ISO `YYYY-MM-DD` is also accepted |
 | time, hour | Derived | Hour -> `time_of_day` (night 0-5, morning 6-11, afternoon 12-17, evening 18-23) |
 | day_of_week | Yes | `day_of_week=sunday` |
 | is_weekend | No | Duplicate of `day_of_week` |
@@ -35,7 +35,7 @@ reporting it honestly is a valid result.
 | lanes | Yes | `lanes=1` ... `lanes=6` |
 | traffic_signal | Yes | yes / no |
 | weather | Yes | clear / fog / rain |
-| visibility | No | Fully determined by `weather` (would give trivial rules) |
+| visibility | No | Nearly determined by `weather` (rain splits low/medium), so it would give near-trivial rules |
 | temperature | Derived | cool (<=22), warm (23-31), hot (>=32) |
 | traffic_density | Yes | low / medium / high |
 | cause | Yes | distraction / drunk_driving / overspeeding / poor_road / weather |
@@ -66,6 +66,7 @@ transactions, stats = load_and_preprocess("data/indian_roads_dataset.csv")
 ```
 `stats` is JSON-serialisable and contains: `source_file`, `raw_row_count`, `transaction_count`,
 `dropped_rows`, `attributes_used`, `attributes_excluded` (with reasons), `missing_values_per_attribute`,
+`warnings` (e.g. an attribute that had no usable value in any record),
 `distinct_item_count`, `avg_items_per_transaction`, `attribute_values` (for the UI filters) and
 `item_frequencies` (item, count, support).
 `PreprocessingError` (a `ValueError`) is raised for a missing, empty or malformed file or missing

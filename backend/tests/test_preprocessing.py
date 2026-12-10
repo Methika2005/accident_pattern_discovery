@@ -74,6 +74,48 @@ class TestTransactionConversion(CsvTestCase):
         self.assertTrue(all(" " not in item for item in tx[0]))
 
 
+class TestDateFormats(CsvTestCase):
+    """The shipped CSV uses DD-MM-YYYY; ISO dates must keep working too."""
+
+    def test_day_first_dates_give_a_season(self):
+        # 22-10-2023 is 22 October (post_monsoon), not month 22.
+        row = ROW_A.replace("2023-10-22", "22-10-2023")
+        tx, _ = load_and_preprocess(self.write_csv(row))
+        self.assertIn("season=post_monsoon", tx[0])
+
+    def test_ambiguous_date_is_read_day_first(self):
+        # 05-10-2023 = 5 October (post_monsoon); month-first would be 10 May (summer).
+        row = ROW_A.replace("2023-10-22", "05-10-2023")
+        tx, _ = load_and_preprocess(self.write_csv(row))
+        self.assertIn("season=post_monsoon", tx[0])
+        self.assertNotIn("season=summer", tx[0])
+
+    def test_iso_dates_still_work_and_formats_can_mix(self):
+        row_dmy = ROW_B.replace("2023-05-21", "21-05-2023")
+        tx, _ = load_and_preprocess(self.write_csv(ROW_A, row_dmy))
+        self.assertIn("season=post_monsoon", tx[0])   # ISO row
+        self.assertIn("season=summer", tx[1])         # DD-MM-YYYY row
+
+    def test_unparsable_date_gives_no_season_but_keeps_record(self):
+        row_bad = ROW_B.replace("2023-05-21", "31-02-2023")  # not a real date
+        tx, _ = load_and_preprocess(self.write_csv(ROW_A, row_bad))
+        self.assertEqual(len(tx), 2)
+        self.assertFalse(any(i.startswith("season=") for i in tx[1]))
+
+
+class TestWarnings(CsvTestCase):
+    def test_fully_missing_attribute_is_reported(self):
+        rows = [ROW_A.replace("2023-10-22", "garbage"),
+                ROW_B.replace("2023-05-21", "garbage")]
+        _, stats = load_and_preprocess(self.write_csv(*rows))
+        self.assertEqual(len(stats["warnings"]), 1)
+        self.assertIn("season", stats["warnings"][0])
+
+    def test_no_warning_on_clean_data_and_festival_may_be_empty(self):
+        _, stats = load_and_preprocess(self.write_csv(ROW_A))  # festival = None
+        self.assertEqual(stats["warnings"], [])
+
+
 class TestExclusions(CsvTestCase):
     def test_ids_coordinates_and_leakage_never_become_items(self):
         tx, stats = load_and_preprocess(self.write_csv(ROW_A, ROW_B))
@@ -219,6 +261,19 @@ class TestRealDataset(unittest.TestCase):
         self.assertEqual(manual, both)
         self.assertEqual(int((df.accident_severity == "fatal").sum()),
                          sum("accident_severity=fatal" in t for t in self.tx))
+
+    def test_every_mined_attribute_has_values_on_real_data(self):
+        # Regression: 'season' used to be empty for all rows (date format bug).
+        missing = self.stats["missing_values_per_attribute"]
+        for col in self.stats["attributes_used"]:
+            if col != "festival":  # 'None' (99%) is deliberately not an item
+                self.assertLess(missing[col], self.stats["transaction_count"], col)
+        self.assertEqual(self.stats["warnings"], [])
+        seasons = {i["item"] for i in self.stats["item_frequencies"]
+                   if i["item"].startswith("season=")}
+        self.assertEqual(seasons, {"season=winter", "season=summer",
+                                   "season=monsoon", "season=post_monsoon"})
+        self.assertEqual(self.stats["distinct_item_count"], 60)
 
     def test_each_transaction_has_exactly_one_severity(self):
         for t in self.tx:

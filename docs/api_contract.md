@@ -33,12 +33,14 @@ Base URL: `http://localhost:5000`
     "transaction_count": 20000,
     "distinct_item_count": 62,
     "attributes_used": ["city", "road_type", "weather", ...],
-    "attributes_excluded": ["casualties", "risk_score", "state", "visibility", "is_weekend"],
+    "attributes_excluded": {"casualties": "outcome of the accident (leakage) - correlates with severity", "risk_score": "..."},
+    "missing_values_per_attribute": {"city": 0, "festival": 19885, ...},
+    "warnings": [],
     "attribute_values": {
       "weather": ["rain", "fog", "clear"],
       "accident_severity": ["fatal", "major", "minor"]
     },
-    "item_frequencies": { ... }
+    "item_frequencies": [{"item": "weather=rain", "count": 6676, "support": 0.3338}, ...]
   }
   ```
 
