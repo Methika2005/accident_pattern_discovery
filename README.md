@@ -1,7 +1,5 @@
 # Accident Pattern Discovery Using Apriori
 
-<!-- Live demo link and dashboard screenshots: add here after hosting. -->
-
 ## Overview
 
 Accident Pattern Discovery analyzes road accident records to identify frequently occurring combinations of accident-related factors using the Apriori association rule mining algorithm.
@@ -9,6 +7,19 @@ Accident Pattern Discovery analyzes road accident records to identify frequently
 The project explores relationships among recorded attributes such as accident severity, traffic density, traffic signals, road type, weather, and time of day. An interactive dashboard lets users review dataset statistics, adjust minimum support and confidence thresholds, visualize accident data, and examine generated association rules.
 
 The goal is to support exploratory road safety analysis of historical records. Discovered patterns describe associations in the dataset; they do not establish causation or real-world accident risk.
+
+**Live demo:** https://accident-pattern-discovery.onrender.com/
+
+> The demo runs on a free Render instance, so the first load after a period of inactivity can take up to a minute to wake up.
+
+## Screenshots
+
+![Dashboard overview](docs/screenshots/overview.png)
+
+![Severity distribution and common conditions](docs/screenshots/charts.png)
+
+![Discovered association rules](docs/screenshots/rules.png)
+
 
 ## Objectives
 
